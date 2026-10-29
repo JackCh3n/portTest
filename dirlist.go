@@ -22,6 +22,12 @@ func makeStaticFileHandler(dirFS http.FileSystem, urlPrefix string) http.Handler
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 统一 nosniff: 列表页与文件下载均禁止 MIME 嗅探
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		// 点文件防护: 路径任意层级含 . 开头的段一律拒绝(防误共享 .git/.ssh 等),
+		// 与列表页过滤行为一致
+		if hasDotSegment(r.URL.Path) {
+			http.Error(w, "403 Forbidden", http.StatusForbidden)
+			return
+		}
 		if !strings.HasSuffix(r.URL.Path, "/") {
 			// 文件(或由 FileServer 做斜杠重定向的路径): 原样转发
 			fileServer.ServeHTTP(w, r)
@@ -50,8 +56,26 @@ func makeStaticFileHandler(dirFS http.FileSystem, urlPrefix string) http.Handler
 			fileServer.ServeHTTP(w, r)
 			return
 		}
-		renderDirList(w, urlPrefix, upath, entries)
+		// 列表过滤点文件, 与直接访问拒绝行为一致
+		filtered := entries[:0]
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			filtered = append(filtered, e)
+		}
+		renderDirList(w, urlPrefix, upath, filtered)
 	})
+}
+
+// hasDotSegment 判断 URL 路径中是否存在以 "." 开头且非 "."/".." 的段
+func hasDotSegment(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if len(seg) > 1 && seg[0] == '.' {
+			return true
+		}
+	}
+	return false
 }
 
 // renderDirList 输出 nginx autoindex 风格的极简目录列表页

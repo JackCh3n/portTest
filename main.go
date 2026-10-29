@@ -14,8 +14,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
-	"syscall"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -43,7 +43,7 @@ type JSONResponse struct {
 	Msg  string `json:"msg"`
 }
 
-const version = "1.3.0"
+const version = "1.4.0"
 
 // 退出码语义化，便于脚本根据退出码判断结果
 const (
@@ -347,14 +347,15 @@ func main() {
 // runTcpingMode 解析位置参数并启动 tcping
 // 支持的多主机分隔符: ! # = + \ / ?
 // 支持的写法:
-//   port-test -tcping 10.0.0.1:8080                    单主机单端口
-//   port-test -tcping 10.0.0.1:8080,443               单主机多端口(逗号)
-//   port-test -tcping 10.0.0.1:8080 443 8088          单主机多端口(空格)
-//   port-test -tcping 10.0.0.1 8080 443               host和端口分开
-//   port-test -tcping 10.0.0.1:8080#10.0.0.2:443      多主机用#分隔
-//   port-test -tcping 10.0.0.1:8080,443#10.0.0.2:9999 多主机多端口
-//   port-test -tcping -ip 10.0.0.1 -p 80,443           传统写法
-//   port-test -tcping 10.0.0.1:8080 -json-out          JSON 输出
+//
+//	port-test -tcping 10.0.0.1:8080                    单主机单端口
+//	port-test -tcping 10.0.0.1:8080,443               单主机多端口(逗号)
+//	port-test -tcping 10.0.0.1:8080 443 8088          单主机多端口(空格)
+//	port-test -tcping 10.0.0.1 8080 443               host和端口分开
+//	port-test -tcping 10.0.0.1:8080#10.0.0.2:443      多主机用#分隔
+//	port-test -tcping 10.0.0.1:8080,443#10.0.0.2:9999 多主机多端口
+//	port-test -tcping -ip 10.0.0.1 -p 80,443           传统写法
+//	port-test -tcping 10.0.0.1:8080 -json-out          JSON 输出
 func runTcpingMode(posArgs []string, flagIP, flagPorts string, timeoutSec, count, intervalSec int, jsonOut bool) {
 	var targets []HostTarget
 
@@ -502,10 +503,11 @@ func parseHostSegment(seg string) HostTarget {
 
 // runPortMode 解析位置参数并启动 port 模式
 // 支持的写法:
-//   port-test -port 8080
-//   port-test -port 8080 9090 3000
-//   port-test -p 8080,9090 (传统写法)
-//   port-test -p 8443 -tls-cert cert.pem -tls-key key.pem (HTTPS)
+//
+//	port-test -port 8080
+//	port-test -port 8080 9090 3000
+//	port-test -p 8080,9090 (传统写法)
+//	port-test -p 8443 -tls-cert cert.pem -tls-key key.pem (HTTPS)
 func runPortMode(posArgs []string, flagPorts string, code int, jsonStr, htmlPath, staticDir, tlsCert, tlsKey string) {
 	var ports []int
 
@@ -734,7 +736,12 @@ func localIPv4s() []localIP {
 			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].IP < out[j].IP })
+	// 按 IP 数值排序(字典序会把 2.x 排在 10.x 后)
+	keys := make(map[localIP]string, len(out))
+	for _, li := range out {
+		keys[li] = string(net.ParseIP(li.IP).To4())
+	}
+	sort.Slice(out, func(i, j int) bool { return keys[out[i]] < keys[out[j]] })
 	return out
 }
 

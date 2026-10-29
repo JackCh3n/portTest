@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"time"
 )
@@ -164,8 +165,14 @@ func runCurlMode(posArgs []string, method, data string, headers headerList, inse
 		}
 	}
 	fmt.Println("  响应头:")
-	for k, v := range resp.Header {
-		fmt.Printf("    %s: %s\n", k, strings.Join(v, ", "))
+	// 排序输出: map 遍历无序, 保证同样响应两次输出一致
+	hdrKeys := make([]string, 0, len(resp.Header))
+	for k := range resp.Header {
+		hdrKeys = append(hdrKeys, k)
+	}
+	sort.Strings(hdrKeys)
+	for _, k := range hdrKeys {
+		fmt.Printf("    %s: %s\n", k, strings.Join(resp.Header[k], ", "))
 	}
 	fmt.Println("  ------------------------------------")
 	fmt.Println("  响应体:")

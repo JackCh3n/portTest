@@ -66,15 +66,16 @@ func runDnsMode(posArgs []string, dnsType, dnsServer string) {
 	}
 	fmt.Println("  ------------------------------------")
 
-	// 整体查询超时: 防止 DNS 服务器无响应时长时间挂起
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	query := func(label string, fn func() ([]string, error)) {
+	// 每个查询独立 10s 超时: 防止 DNS 服务器无响应时长时间挂起。
+	// 不能共用一个整体 ctx——默认全查 6 类时, 第一个查询挂满 10s 会导致
+	// 其余查询瞬间以 context deadline exceeded 失败
+	query := func(label string, fn func(ctx context.Context) ([]string, error)) {
 		if !queryAll && dnsType != label {
 			return
 		}
-		records, err := fn()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		records, err := fn(ctx)
 		if err != nil {
 			fmt.Printf("  %-6s ❌ %v\n", label, err)
 			return
@@ -90,7 +91,7 @@ func runDnsMode(posArgs []string, dnsType, dnsServer string) {
 	}
 
 	// A 记录
-	query("A", func() ([]string, error) {
+	query("A", func(ctx context.Context) ([]string, error) {
 		ips, err := resolver.LookupIPAddr(ctx, domain)
 		if err != nil {
 			return nil, err
@@ -105,7 +106,7 @@ func runDnsMode(posArgs []string, dnsType, dnsServer string) {
 	})
 
 	// AAAA 记录
-	query("AAAA", func() ([]string, error) {
+	query("AAAA", func(ctx context.Context) ([]string, error) {
 		ips, err := resolver.LookupIPAddr(ctx, domain)
 		if err != nil {
 			return nil, err
@@ -120,7 +121,7 @@ func runDnsMode(posArgs []string, dnsType, dnsServer string) {
 	})
 
 	// CNAME
-	query("CNAME", func() ([]string, error) {
+	query("CNAME", func(ctx context.Context) ([]string, error) {
 		cname, err := resolver.LookupCNAME(ctx, domain)
 		if err != nil {
 			return nil, err
@@ -134,7 +135,7 @@ func runDnsMode(posArgs []string, dnsType, dnsServer string) {
 	})
 
 	// MX 记录
-	query("MX", func() ([]string, error) {
+	query("MX", func(ctx context.Context) ([]string, error) {
 		records, err := resolver.LookupMX(ctx, domain)
 		if err != nil {
 			return nil, err
@@ -147,12 +148,12 @@ func runDnsMode(posArgs []string, dnsType, dnsServer string) {
 	})
 
 	// TXT 记录
-	query("TXT", func() ([]string, error) {
+	query("TXT", func(ctx context.Context) ([]string, error) {
 		return resolver.LookupTXT(ctx, domain)
 	})
 
 	// NS 记录
-	query("NS", func() ([]string, error) {
+	query("NS", func(ctx context.Context) ([]string, error) {
 		records, err := resolver.LookupNS(ctx, domain)
 		if err != nil {
 			return nil, err
