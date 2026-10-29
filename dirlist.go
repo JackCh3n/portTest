@@ -101,7 +101,7 @@ func renderDirList(w http.ResponseWriter, urlPrefix, dirPath string, entries []f
 <style>
 body{font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;max-width:860px;margin:40px auto;padding:0 16px;color:#24292f;background:#fff}
 h1{font-size:15px;font-weight:600;color:#57606a;border-bottom:1px solid #d8dee4;padding-bottom:10px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;word-break:break-all;margin:0 0 12px}
-table{width:100%;border-collapse:collapse;font-size:14px}
+table{width:100%;border-collapse:collapse;font-size:14px;display:block;overflow-x:auto;white-space:nowrap}
 th{font-weight:400;color:#8b949e;text-align:left;padding:6px 8px;border-bottom:1px solid #d8dee4}
 td{padding:6px 8px;border-bottom:1px solid #f6f8fa;white-space:nowrap}
 td.name{white-space:normal;word-break:break-all}
@@ -186,14 +186,13 @@ footer{margin-top:16px;font-size:12px;color:#8b949e}
 	b.WriteString(` download station</footer>
 <script>
 function shq(s){return "'"+String(s).replace(/'/g,"'\\''")+"'";}
-function doCopy(t){
-  if(navigator.clipboard&&window.isSecureContext){return navigator.clipboard.writeText(t);}
+function closestTr(el){while(el&&el.tagName!=='TR'){el=el.parentNode;}return el;}
+function legacyCopy(t){
   var ta=document.createElement('textarea');
   ta.value=t;ta.style.position='fixed';ta.style.opacity='0';
   document.body.appendChild(ta);ta.focus();ta.select();
   var ok=false;try{ok=document.execCommand('copy');}catch(e){}
-  document.body.removeChild(ta);
-  return ok?Promise.resolve():Promise.reject();
+  document.body.removeChild(ta);return ok;
 }
 function absUrl(href){
   try{return new URL(href,location.href).href;}catch(e){}
@@ -202,7 +201,8 @@ function absUrl(href){
   return o+location.pathname.replace(/[^\/]*$/,'')+href;
 }
 function cp(btn,kind){
-  var a=btn.closest('tr').querySelector('td.name a');
+  var tr=closestTr(btn);if(!tr)return;
+  var a=tr.querySelector('td.name a');
   var raw=a.getAttribute('href').split('/').pop();
   var name;try{name=decodeURIComponent(raw);}catch(e){name=raw;}
   var url=absUrl(a.getAttribute('href'));
@@ -210,7 +210,13 @@ function cp(btn,kind){
   if(kind==='curl')cmd='curl -f -o '+q(name)+' '+q(url);
   else if(kind==='wget')cmd='wget -O '+q(name)+' '+q(url);
   else cmd='curl -f -o '+q(name)+' '+q(url)+' && chmod +x '+q(name)+' && '+q('./'+name);
-  doCopy(cmd).then(function(){done(btn);},function(){prompt('复制失败, 请手动复制:',cmd);});
+  var okFn=function(){done(btn);},badFn=function(){prompt('复制失败, 请手动复制:',cmd);};
+  if(navigator.clipboard&&window.isSecureContext&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(cmd).then(okFn,function(){legacyCopy(cmd)?okFn():badFn();});
+  }else{
+    // IE11 等老浏览器: 同步回退, 不依赖 Promise
+    legacyCopy(cmd)?okFn():badFn();
+  }
 }
 function done(btn){
   var t=btn.textContent;btn.textContent='✓';btn.classList.add('ok');

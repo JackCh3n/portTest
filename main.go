@@ -43,7 +43,7 @@ type JSONResponse struct {
 	Msg  string `json:"msg"`
 }
 
-const version = "1.4.0"
+const version = "1.5.0"
 
 // 退出码语义化，便于脚本根据退出码判断结果
 const (
