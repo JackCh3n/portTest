@@ -69,6 +69,25 @@ func runDnsMode(posArgs []string, dnsType, dnsServer string) {
 	// 每个查询独立 10s 超时: 防止 DNS 服务器无响应时长时间挂起。
 	// 不能共用一个整体 ctx——默认全查 6 类时, 第一个查询挂满 10s 会导致
 	// 其余查询瞬间以 context deadline exceeded 失败
+	// 输出格式统一 "LABEL:  值" 同列对齐, 值多条时后续行缩进
+	printRecords := func(label string, records []string, err error) {
+		head := "  " + fmt.Sprintf("%-6s", label+":")
+		if err != nil {
+			fmt.Printf("%s ❌ %v\n", head, err)
+			return
+		}
+		if len(records) == 0 {
+			fmt.Printf("%s (无记录)\n", head)
+			return
+		}
+		for i, r := range records {
+			if i == 0 {
+				fmt.Printf("%s %s\n", head, r)
+			} else {
+				fmt.Printf("  %6s   %s\n", "", r)
+			}
+		}
+	}
 	query := func(label string, fn func(ctx context.Context) ([]string, error)) {
 		if !queryAll && dnsType != label {
 			return
@@ -76,49 +95,36 @@ func runDnsMode(posArgs []string, dnsType, dnsServer string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		records, err := fn(ctx)
-		if err != nil {
-			fmt.Printf("  %-6s ❌ %v\n", label, err)
-			return
-		}
-		if len(records) == 0 {
-			fmt.Printf("  %-6s (无记录)\n", label)
-			return
-		}
-		fmt.Printf("  %-6s:\n", label)
-		for _, r := range records {
-			fmt.Printf("    %s\n", r)
-		}
+		printRecords(label, records, err)
 	}
 
-	// A 记录
-	query("A", func(ctx context.Context) ([]string, error) {
+	// IP 类记录: 全查时 A/AAAA 共享同一次 LookupIPAddr 结果, 避免重复查询
+	needA := queryAll || dnsType == "A"
+	needAAAA := queryAll || dnsType == "AAAA"
+	var aRecs, aaaaRecs []string
+	var ipErr error
+	if needA || needAAAA {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		ips, err := resolver.LookupIPAddr(ctx, domain)
+		cancel()
 		if err != nil {
-			return nil, err
-		}
-		var out []string
-		for _, ip := range ips {
-			if ip.IP.To4() != nil {
-				out = append(out, ip.IP.String())
+			ipErr = err
+		} else {
+			for _, ip := range ips {
+				if ip.IP.To4() != nil {
+					aRecs = append(aRecs, ip.IP.String())
+				} else {
+					aaaaRecs = append(aaaaRecs, ip.IP.String())
+				}
 			}
 		}
-		return out, nil
-	})
-
-	// AAAA 记录
-	query("AAAA", func(ctx context.Context) ([]string, error) {
-		ips, err := resolver.LookupIPAddr(ctx, domain)
-		if err != nil {
-			return nil, err
-		}
-		var out []string
-		for _, ip := range ips {
-			if ip.IP.To4() == nil {
-				out = append(out, ip.IP.String())
-			}
-		}
-		return out, nil
-	})
+	}
+	if needA {
+		printRecords("A", aRecs, ipErr)
+	}
+	if needAAAA {
+		printRecords("AAAA", aaaaRecs, ipErr)
+	}
 
 	// CNAME
 	query("CNAME", func(ctx context.Context) ([]string, error) {

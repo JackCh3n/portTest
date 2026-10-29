@@ -38,7 +38,7 @@ go install github.com/JackCh3n/portTest@latest
 
 **方式三：源码构建**
 
-详见下方「构建」章节。当前版本：`v1.5.0`（运行 `port-test -version` 查看）。
+详见下方「构建」章节。当前版本：`v1.6.0`（运行 `port-test -version` 查看）。
 
 ### Port 模式
 
