@@ -38,7 +38,7 @@ go install github.com/JackCh3n/portTest@latest
 
 **方式三：源码构建**
 
-详见下方「构建」章节。当前版本：`v1.6.0`（运行 `port-test -version` 查看）。
+详见下方「构建」章节。当前版本：`v2.5.5`（运行 `port-test -version` 查看）。
 
 ### Port 模式
 
@@ -463,15 +463,21 @@ go test -v ./...
 
 ## 版本规则
 
-版本号格式 `主版本.次版本.修订号`（如 `1.1.1`），从 `1.0.0` 起算：
+采用 SemVer（MAJOR.MINOR.PATCH），**版本号只在发布时变更，普通提交不升版本**：
 
-| 变更类型 | 递增幅度 | 示例 |
+| 变更类型 | 递增幅度 | 说明 |
 |---------|---------|------|
-| 重大版本（架构重构/重量级功能改版） | 主版本 +1，如 `1.x.x → 2.0.0` | 新增重量级模式 |
-| 漏洞修复/安全修复之类 | 次版本 +0.1，如 `1.1.x → 1.2.0` | 安全加固 |
-| 常规提交（功能/文档/小改动，1 次提交） | 修订号 +0.0.1，如 `1.1.0 → 1.1.1` | 日常变更 |
+| MAJOR | 主版本 +1 | 不兼容变更：删除/重命名接口或字段、改数据格式或存储布局、改鉴权语义等 |
+| MINOR | 次版本 +1 | 向后兼容的新功能（新增模式、新增参数、新增接口能力） |
+| PATCH | 修订号 +1 | bug 修复、安全补丁、依赖升级 |
+| 不计版本 | — | 纯文档、CI/chore 改动 |
 
-每次变更提交时需同步更新三处：`main.go` 的 `version` 常量、`versioninfo.rc` 的 FILEVERSION/PRODUCTVERSION、README 此处的当前版本号。
+- **基线**：`1.0.0` = `28288bc`（8 种调试模式 CLI 接口自此稳定）
+- **当前版本**：`2.5.5`（按基线后 git 历史推算：MAJOR 1 次 = 删除 SCAN 模式，MINOR 8 次，PATCH 11 次，docs/CI 11 次不计）
+- **单一来源**：`main.go` 的 `version` 常量；发版时 git tag `vX.Y.Z` 必须与之一致，发布后不可移动
+- 每次版本变更需同步：`main.go` 的 `version`、`versioninfo.rc` 的 FILEVERSION/PRODUCTVERSION、README 此处版本号，并用 windres 重新生成 `.syso`
+- 提交遵循 Conventional Commits（feat/fix/perf/breaking），变更记录见 git 历史
+- 下一个 tag：有 feat 则 `v2.6.0`，仅 fix 则 `v2.5.6`
 
 ## License
 
