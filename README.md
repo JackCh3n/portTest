@@ -38,7 +38,7 @@ go install github.com/JackCh3n/portTest@latest
 
 **方式三：源码构建**
 
-详见下方「构建」章节。当前版本：`v2.5.5`（运行 `port-test -version` 查看）。
+详见下方「构建」章节。当前版本：`v4.5.4`（运行 `port-test -version` 查看）。
 
 ### Port 模式
 
@@ -472,12 +472,12 @@ go test -v ./...
 | PATCH | 修订号 +1 | bug 修复、安全补丁、依赖升级 |
 | 不计版本 | — | 纯文档、CI/chore 改动 |
 
-- **基线**：`1.0.0` = `28288bc`（8 种调试模式 CLI 接口自此稳定）
-- **当前版本**：`2.5.5`（按基线后 git 历史推算：MAJOR 1 次 = 删除 SCAN 模式，MINOR 8 次，PATCH 11 次，docs/CI 11 次不计）
+- **基线**：`0.1.0` = `a5d206b`（初始提交，以第一个 git 记录为准）；`1.0.0` = `ae14d41`（模式重命名 shield→port/spear→tcping，对外接口自此稳定）
+- **当前版本**：`4.5.4`（全历史推算：MAJOR 4 = ae14d41 重命名模式/d5791e0 顿号分隔语义迁移/ec126e2 删除 -mode 参数/3d534bf 删除 SCAN 模式，MINOR 17，PATCH 11，docs/CI/chore/merge 25 不计）
 - **单一来源**：`main.go` 的 `version` 常量；发版时 git tag `vX.Y.Z` 必须与之一致，发布后不可移动
 - 每次版本变更需同步：`main.go` 的 `version`、`versioninfo.rc` 的 FILEVERSION/PRODUCTVERSION、README 此处版本号，并用 windres 重新生成 `.syso`
 - 提交遵循 Conventional Commits（feat/fix/perf/breaking），变更记录见 git 历史
-- 下一个 tag：有 feat 则 `v2.6.0`，仅 fix 则 `v2.5.6`
+- 下一个 tag：有 feat 则 `v4.6.0`，仅 fix 则 `v4.5.5`
 
 ## License
 
