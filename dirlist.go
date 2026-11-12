@@ -147,7 +147,8 @@ footer{margin-top:16px;font-size:12px;color:#8b949e}
 			b.WriteString("dir")
 		}
 		b.WriteString(`" href="`)
-		b.WriteString(href)
+		// PathEscape 不编码 &(URL path 合法字符), 但放入 HTML 属性必须转义为 &amp;
+		b.WriteString(html.EscapeString(href))
 		b.WriteString(`">`)
 		b.WriteString(html.EscapeString(name))
 		b.WriteString(`</a></td><td class="num">`)
