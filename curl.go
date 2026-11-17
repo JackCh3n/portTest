@@ -176,10 +176,11 @@ func runCurlMode(posArgs []string, method, data string, headers headerList, inse
 	}
 	fmt.Println("  ------------------------------------")
 	fmt.Println("  响应体:")
-	if len(respBody) > 10*1024*1024 {
-		respBody = respBody[:10*1024*1024]
+	limitSize := 10 * 1024 * 1024
+	if len(respBody) > limitSize {
+		respBody = respBody[:limitSize]
 		fmt.Println(string(respBody))
-		fmt.Println("  (响应体达到 10MB 上限, 已截断)")
+		fmt.Printf("  (响应体实际 %d 字节，达到 10MB 上限已截断)\n", limitSize+1)
 	} else {
 		fmt.Println(string(respBody))
 	}

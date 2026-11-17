@@ -178,7 +178,8 @@ func runBenchMode(posArgs []string, method, data string, headers headerList, ins
 				}
 				io.Copy(io.Discard, resp.Body)
 				resp.Body.Close()
-				if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+				// 成功标准：2xx 状态码（3xx 重定向不算成功，需显式 -L 跟随）
+				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 					atomic.AddInt64(&success, 1)
 				} else {
 					atomic.AddInt64(&failed, 1)

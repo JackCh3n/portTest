@@ -122,7 +122,12 @@ footer{margin-top:16px;font-size:12px;color:#8b949e}
   td{display:block;border-bottom:none;padding:4px 0}
   td.name{font-weight:600}
   .ops{position:static;margin-top:8px}
-  .ops button{display:inline-block;margin:2px}
+  .ops button{display:inline-block;margin:2px;font-size:11px;padding:3px 6px}
+}
+@media (max-width: 480px) {
+  body{padding:0 8px;margin:12px auto}
+  h1{font-size:14px}
+  table{font-size:13px}
 }
 </style>
 </head>
@@ -231,7 +236,7 @@ function cp(btn,kind){
 }
 function done(btn){
   var t=btn.textContent;btn.textContent='✓';btn.classList.add('ok');
-  setTimeout(function(){btn.textContent=t;btn.classList.remove('ok');},1200);
+  setTimeout(function(){btn.textContent=t;btn.classList.remove('ok');},800);
 }
 </script>
 </body>
