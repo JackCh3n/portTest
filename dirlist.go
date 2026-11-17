@@ -99,7 +99,7 @@ func renderDirList(w http.ResponseWriter, urlPrefix, dirPath string, entries []f
 	b.WriteString(html.EscapeString(dirPath))
 	b.WriteString(`</title>
 <style>
-body{font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;max-width:860px;margin:40px auto;padding:0 16px;color:#24292f;background:#fff}
+body{font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;max-width:1200px;margin:40px auto;padding:0 16px;color:#24292f;background:#fff}
 h1{font-size:15px;font-weight:600;color:#57606a;border-bottom:1px solid #d8dee4;padding-bottom:10px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;word-break:break-all;margin:0 0 12px}
 table{width:100%;border-collapse:collapse;font-size:14px;display:block;overflow-x:auto;white-space:nowrap}
 th{font-weight:400;color:#8b949e;text-align:left;padding:6px 8px;border-bottom:1px solid #d8dee4}
@@ -114,6 +114,16 @@ footer{margin-top:16px;font-size:12px;color:#8b949e}
 .ops button{font:12px/1 ui-monospace,SFMono-Regular,Consolas,monospace;color:#57606a;background:#f6f8fa;border:1px solid #d8dee4;border-radius:4px;padding:2px 7px;cursor:pointer;margin-left:4px}
 .ops button:hover{color:#0969da;border-color:#0969da;background:#fff}
 .ops button.ok{color:#1a7f37;border-color:#1a7f37}
+@media (max-width: 768px) {
+  body{max-width:100%;margin:20px auto;padding:0 12px}
+  th,.num{display:none}
+  table{display:block}
+  tr{display:block;margin-bottom:12px;border:1px solid #d8dee4;border-radius:4px;padding:8px}
+  td{display:block;border-bottom:none;padding:4px 0}
+  td.name{font-weight:600}
+  .ops{position:static;margin-top:8px}
+  .ops button{display:inline-block;margin:2px}
+}
 </style>
 </head>
 <body>

@@ -133,8 +133,10 @@ func runDnsMode(posArgs []string, dnsType, dnsServer string) {
 			return nil, err
 		}
 		cname = strings.TrimSuffix(cname, ".")
-		// 无 CNAME 记录时 LookupCNAME 返回域名本身, 视为无记录而非伪 CNAME
-		if cname == domain || cname == strings.TrimSuffix(domain, ".") {
+		// 无 CNAME 记录时 LookupCNAME 返回域名本身，视为无记录而非伪 CNAME
+		// 同时检查带点和不带点的版本（兼容不同 DNS 服务器行为）
+		domainNoDot := strings.TrimSuffix(domain, ".")
+		if cname == domain || cname == domainNoDot {
 			return []string{}, nil
 		}
 		return []string{cname}, nil

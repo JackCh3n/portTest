@@ -43,7 +43,7 @@ type JSONResponse struct {
 	Msg  string `json:"msg"`
 }
 
-const version = "4.5.5"
+const version = "4.5.6"
 
 // 退出码语义化，便于脚本根据退出码判断结果
 const (
@@ -607,10 +607,14 @@ func runPortMode(posArgs []string, flagPorts string, code int, jsonStr, htmlPath
 	if config.JSON != "" {
 		jsonContent = []byte(config.JSON)
 	} else {
-		// 默认响应的 code 字段与 HTTP 状态码保持一致（此前硬编码 200, 指定 -code 时 body 与状态码不一致）
+		// 默认响应的 code 字段与 HTTP 状态码保持一致 (此前硬编码 200, 指定 -code 时 body 与状态码不一致)
 		resp := JSONResponse{Code: config.Code, Msg: "hello"}
-		data, _ := json.Marshal(resp)
-		jsonContent = data
+		var err error
+		jsonContent, err = json.Marshal(resp)
+		if err != nil {
+			fmt.Printf("  警告: JSON 序列化失败：%v，使用默认响应\n", err)
+			jsonContent = []byte(`{"code":200,"msg":"hello"}`)
+		}
 	}
 
 	// 打印启动信息
