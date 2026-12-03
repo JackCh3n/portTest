@@ -37,6 +37,13 @@ var (
 	staticDirValid bool // 静态目录是否有效（在 runPortMode 中一次性校验，避免多端口重复打印）
 )
 
+var (
+	healthContent      = []byte("OK")
+	defaultJSONContent = []byte(`{"code":200,"msg":"hello"}`)
+)
+
+const maxEchoBodyBytes = 1 << 20
+
 // JSONResponse 默认 JSON 响应
 type JSONResponse struct {
 	Code int    `json:"code"`
@@ -628,6 +635,9 @@ func runPortMode(posArgs []string, flagPorts string, code int, jsonStr, htmlPath
 	fmt.Printf("  响应类型: %s\n", getResponseType())
 	fmt.Println("  ------------------------------------")
 
+	// 可选的独立 pprof 端口，默认关闭，不占用业务服务器路由。
+	startPprofServer()
+
 	// 启动 HTTP 服务器
 	// 优雅退出策略: 任一端口启动失败(如被占用)或用户 Ctrl+C 时,
 	// 关闭所有已启动的 server 再退出
@@ -889,7 +899,7 @@ func handleRoot(w http.ResponseWriter, r *http.Request) {
 	if len(jsonContent) > 0 {
 		w.Write(jsonContent)
 	} else {
-		w.Write([]byte(`{"code":200,"msg":"hello"}`))
+		w.Write(defaultJSONContent)
 	}
 }
 
@@ -906,51 +916,83 @@ func getStatusCode() int {
 func handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte("OK"))
+	_, _ = w.Write(healthContent)
+}
+
+type serverInfoResponse struct {
+	Status    string `json:"status"`
+	Timestamp string `json:"timestamp"`
+	Ports     []int  `json:"ports"`
+	Code      int    `json:"code"`
 }
 
 // handleInfo 服务信息
 func handleInfo(w http.ResponseWriter, r *http.Request) {
-	info := map[string]interface{}{
-		"status":    "running",
-		"timestamp": time.Now().Format(time.RFC3339),
-		"ports":     config.Ports,
-		"code":      getStatusCode(),
+	info := serverInfoResponse{
+		Status:    "running",
+		Timestamp: time.Now().Format(time.RFC3339),
+		Ports:     config.Ports,
+		Code:      getStatusCode(),
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	json.NewEncoder(w).Encode(info)
+	_ = json.NewEncoder(w).Encode(info)
+}
+
+type echoResponse struct {
+	Method  string            `json:"method"`
+	Path    string            `json:"path"`
+	Query   string            `json:"query"`
+	Proto   string            `json:"proto"`
+	Remote  string            `json:"remote"`
+	Headers map[string]string `json:"headers"`
+	Body    string            `json:"body"`
+	BodyLen int               `json:"body_len"`
+	Time    string            `json:"time"`
 }
 
 // handleEcho 请求回显接口：返回请求的 method/path/query/headers/body
 // 配合 curl 模式使用：port-test -curl http://localhost:8080/echo?a=1 -X POST -d '{"k":1}'
 func handleEcho(w http.ResponseWriter, r *http.Request) {
-	// 读取请求体（限制 1MB，防止超大请求体耗尽内存）
-	limitedBody := io.LimitReader(r.Body, 1*1024*1024)
-	body, _ := io.ReadAll(limitedBody)
-	defer r.Body.Close()
-
-	// 收集请求头
-	headers := make(map[string]string, len(r.Header))
-	for k, v := range r.Header {
-		headers[k] = strings.Join(v, ", ")
+	// MaxBytesReader 会区分“超过 1MB”和真实读取错误，避免静默返回截断的 200。
+	r.Body = http.MaxBytesReader(w, r.Body, maxEchoBodyBytes)
+	body, err := io.ReadAll(r.Body)
+	_ = r.Body.Close()
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "failed to read request body", http.StatusBadRequest)
+		}
+		return
 	}
 
-	echo := map[string]interface{}{
-		"method":   r.Method,
-		"path":     r.URL.Path,
-		"query":    r.URL.RawQuery,
-		"proto":    r.Proto,
-		"remote":   r.RemoteAddr,
-		"headers":  headers,
-		"body":     string(body),
-		"body_len": len(body),
-		"time":     time.Now().Format(time.RFC3339),
+	// 单值 header 直接复用原字符串，只有多值 header 才需要 Join。
+	headers := make(map[string]string, len(r.Header))
+	for k, v := range r.Header {
+		if len(v) == 1 {
+			headers[k] = v[0]
+		} else {
+			headers[k] = strings.Join(v, ", ")
+		}
+	}
+
+	echo := echoResponse{
+		Method:  r.Method,
+		Path:    r.URL.Path,
+		Query:   r.URL.RawQuery,
+		Proto:   r.Proto,
+		Remote:  r.RemoteAddr,
+		Headers: headers,
+		Body:    string(body),
+		BodyLen: len(body),
+		Time:    time.Now().Format(time.RFC3339),
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(getStatusCode())
-	json.NewEncoder(w).Encode(echo)
+	_ = json.NewEncoder(w).Encode(echo)
 }
 
 // getResponseType 获取响应类型描述

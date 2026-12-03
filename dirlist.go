@@ -1,15 +1,95 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"html"
 	"io/fs"
 	"net/http"
 	"net/url"
 	"path"
-	"sort"
+	"slices"
 	"strings"
+	"sync"
+	"time"
 )
+
+const (
+	dirListCacheMaxBody = 4 << 20
+	dirListCacheMaxKeys = 128
+)
+
+// dirListCacheTTL 控制目录列表的一致性窗口：热点目录复用渲染结果，
+// 新增/删除文件最多在 TTL 后可见。可通过测试缩短该值验证失效行为。
+var dirListCacheTTL = 2 * time.Second
+
+type dirListCacheEntry struct {
+	ready   chan struct{}
+	body    []byte
+	expires time.Time
+}
+
+type dirListCache struct {
+	mu      sync.Mutex
+	entries map[string]*dirListCacheEntry
+	ttl     time.Duration
+}
+
+func newDirListCache(ttl time.Duration) *dirListCache {
+	return &dirListCache{entries: make(map[string]*dirListCacheEntry), ttl: ttl}
+}
+
+// load 对同一个目录的并发回源做 singleflight，避免请求同时 ReadDir/Stat/渲染。
+func (c *dirListCache) load(key string, build func() []byte) []byte {
+	now := time.Now()
+	c.mu.Lock()
+	if entry := c.entries[key]; entry != nil {
+		if entry.ready != nil {
+			ready := entry.ready
+			c.mu.Unlock()
+			<-ready
+			return entry.body
+		}
+		if now.Before(entry.expires) {
+			body := entry.body
+			c.mu.Unlock()
+			return body
+		}
+		delete(c.entries, key)
+	}
+
+	// 限制缓存条目数；满时只清理过期项，不淘汰正在构建的条目。
+	if len(c.entries) >= dirListCacheMaxKeys {
+		for k, entry := range c.entries {
+			if entry.ready == nil && !now.Before(entry.expires) {
+				delete(c.entries, k)
+			}
+		}
+	}
+	if len(c.entries) >= dirListCacheMaxKeys {
+		c.mu.Unlock()
+		return build()
+	}
+
+	entry := &dirListCacheEntry{ready: make(chan struct{})}
+	c.entries[key] = entry
+	c.mu.Unlock()
+
+	body := build()
+
+	c.mu.Lock()
+	ready := entry.ready
+	entry.ready = nil
+	if body != nil && len(body) <= dirListCacheMaxBody {
+		entry.body = body
+		entry.expires = time.Now().Add(c.ttl)
+	} else {
+		delete(c.entries, key)
+	}
+	close(ready)
+	c.mu.Unlock()
+	return body
+}
 
 // makeStaticFileHandler 包装 http.FileServer:
 //   - 文件请求原样交给 FileServer(保留 Range 断点续传/HEAD/缓存协商)
@@ -19,6 +99,7 @@ import (
 // 仅用于页面标题显示; 列表内链接使用相对路径, 嵌套任意前缀均正确。
 func makeStaticFileHandler(dirFS http.FileSystem, urlPrefix string) http.Handler {
 	fileServer := http.FileServer(dirFS)
+	listCache := newDirListCache(dirListCacheTTL)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 统一 nosniff: 列表页与文件下载均禁止 MIME 嗅探
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -33,63 +114,82 @@ func makeStaticFileHandler(dirFS http.FileSystem, urlPrefix string) http.Handler
 			fileServer.ServeHTTP(w, r)
 			return
 		}
-		// 目录: 渲染列表页, 打不开时回退 FileServer 的默认行为(403/404)
+		// 目录: 缓存命中时连 ReadDir/Stat 都跳过；未命中才读取并渲染。
+		// 打不开时回退 FileServer 的默认行为(403/404)。
 		upath := path.Clean("/" + r.URL.Path)
-		f, err := dirFS.Open(upath)
-		if err != nil {
-			fileServer.ServeHTTP(w, r)
-			return
-		}
-		defer f.Close()
-		info, err := f.Stat()
-		if err != nil || !info.IsDir() {
-			fileServer.ServeHTTP(w, r)
-			return
-		}
-		d, ok := f.(fs.ReadDirFile)
-		if !ok {
-			fileServer.ServeHTTP(w, r)
-			return
-		}
-		entries, err := d.ReadDir(-1)
-		if err != nil {
-			fileServer.ServeHTTP(w, r)
-			return
-		}
-		// 列表过滤点文件, 与直接访问拒绝行为一致
-		filtered := entries[:0]
-		for _, e := range entries {
-			if strings.HasPrefix(e.Name(), ".") {
-				continue
+		body := listCache.load(upath, func() []byte {
+			f, err := dirFS.Open(upath)
+			if err != nil {
+				return nil
 			}
-			filtered = append(filtered, e)
+			defer f.Close()
+			info, err := f.Stat()
+			if err != nil || !info.IsDir() {
+				return nil
+			}
+			d, ok := f.(fs.ReadDirFile)
+			if !ok {
+				return nil
+			}
+			entries, err := d.ReadDir(-1)
+			if err != nil {
+				return nil
+			}
+			// 列表过滤点文件, 与直接访问拒绝行为一致
+			filtered := entries[:0]
+			for _, e := range entries {
+				if strings.HasPrefix(e.Name(), ".") {
+					continue
+				}
+				filtered = append(filtered, e)
+			}
+			return buildDirList(urlPrefix, upath, filtered)
+		})
+		if body == nil {
+			fileServer.ServeHTTP(w, r)
+			return
 		}
-		renderDirList(w, urlPrefix, upath, filtered)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = w.Write(body)
 	})
 }
 
-// hasDotSegment 判断 URL 路径中是否存在以 "." 开头且非 "."/".." 的段
+// hasDotSegment 判断 URL 路径中是否存在以 "." 开头且长度大于 1 的段（包括 ".."）。
+// 手写扫描避免 strings.Split 在高并发路径上分配切片。
 func hasDotSegment(p string) bool {
-	for _, seg := range strings.Split(p, "/") {
+	for i := 0; i < len(p); {
+		start := i
+		for i < len(p) && p[i] != '/' {
+			i++
+		}
+		seg := p[start:i]
 		if len(seg) > 1 && seg[0] == '.' {
 			return true
+		}
+		if i < len(p) {
+			i++
 		}
 	}
 	return false
 }
 
-// renderDirList 输出 nginx autoindex 风格的极简目录列表页
-func renderDirList(w http.ResponseWriter, urlPrefix, dirPath string, entries []fs.DirEntry) {
+// buildDirList 渲染 nginx autoindex 风格的极简目录列表页。
+func buildDirList(urlPrefix, dirPath string, entries []fs.DirEntry) []byte {
 	// 目录在前, 同类按名称排序
-	sort.Slice(entries, func(i, j int) bool {
-		di, dj := entries[i].IsDir(), entries[j].IsDir()
-		if di != dj {
-			return di
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int {
+		ad, bd := a.IsDir(), b.IsDir()
+		if ad != bd {
+			if ad {
+				return -1
+			}
+			return 1
 		}
-		return entries[i].Name() < entries[j].Name()
+		return strings.Compare(a.Name(), b.Name())
 	})
 
-	var b strings.Builder
+	var b bytes.Buffer
+	b.Grow(4096 + len(entries)*512)
 	b.WriteString(`<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -242,9 +342,7 @@ function done(btn){
 </body>
 </html>`)
 
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Write([]byte(b.String()))
+	return b.Bytes()
 }
 
 // formatBytes 字节数人性化显示 (B/KB/MB/GB...)
