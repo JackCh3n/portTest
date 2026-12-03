@@ -14,8 +14,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
-	"syscall"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -37,13 +37,20 @@ var (
 	staticDirValid bool // 静态目录是否有效（在 runPortMode 中一次性校验，避免多端口重复打印）
 )
 
+var (
+	healthContent      = []byte("OK")
+	defaultJSONContent = []byte(`{"code":200,"msg":"hello"}`)
+)
+
+const maxEchoBodyBytes = 1 << 20
+
 // JSONResponse 默认 JSON 响应
 type JSONResponse struct {
 	Code int    `json:"code"`
 	Msg  string `json:"msg"`
 }
 
-const version = "1.3.0"
+const version = "4.5.7"
 
 // 退出码语义化，便于脚本根据退出码判断结果
 const (
@@ -347,14 +354,15 @@ func main() {
 // runTcpingMode 解析位置参数并启动 tcping
 // 支持的多主机分隔符: ! # = + \ / ?
 // 支持的写法:
-//   port-test -tcping 10.0.0.1:8080                    单主机单端口
-//   port-test -tcping 10.0.0.1:8080,443               单主机多端口(逗号)
-//   port-test -tcping 10.0.0.1:8080 443 8088          单主机多端口(空格)
-//   port-test -tcping 10.0.0.1 8080 443               host和端口分开
-//   port-test -tcping 10.0.0.1:8080#10.0.0.2:443      多主机用#分隔
-//   port-test -tcping 10.0.0.1:8080,443#10.0.0.2:9999 多主机多端口
-//   port-test -tcping -ip 10.0.0.1 -p 80,443           传统写法
-//   port-test -tcping 10.0.0.1:8080 -json-out          JSON 输出
+//
+//	port-test -tcping 10.0.0.1:8080                    单主机单端口
+//	port-test -tcping 10.0.0.1:8080,443               单主机多端口(逗号)
+//	port-test -tcping 10.0.0.1:8080 443 8088          单主机多端口(空格)
+//	port-test -tcping 10.0.0.1 8080 443               host和端口分开
+//	port-test -tcping 10.0.0.1:8080#10.0.0.2:443      多主机用#分隔
+//	port-test -tcping 10.0.0.1:8080,443#10.0.0.2:9999 多主机多端口
+//	port-test -tcping -ip 10.0.0.1 -p 80,443           传统写法
+//	port-test -tcping 10.0.0.1:8080 -json-out          JSON 输出
 func runTcpingMode(posArgs []string, flagIP, flagPorts string, timeoutSec, count, intervalSec int, jsonOut bool) {
 	var targets []HostTarget
 
@@ -502,10 +510,11 @@ func parseHostSegment(seg string) HostTarget {
 
 // runPortMode 解析位置参数并启动 port 模式
 // 支持的写法:
-//   port-test -port 8080
-//   port-test -port 8080 9090 3000
-//   port-test -p 8080,9090 (传统写法)
-//   port-test -p 8443 -tls-cert cert.pem -tls-key key.pem (HTTPS)
+//
+//	port-test -port 8080
+//	port-test -port 8080 9090 3000
+//	port-test -p 8080,9090 (传统写法)
+//	port-test -p 8443 -tls-cert cert.pem -tls-key key.pem (HTTPS)
 func runPortMode(posArgs []string, flagPorts string, code int, jsonStr, htmlPath, staticDir, tlsCert, tlsKey string) {
 	var ports []int
 
@@ -605,10 +614,14 @@ func runPortMode(posArgs []string, flagPorts string, code int, jsonStr, htmlPath
 	if config.JSON != "" {
 		jsonContent = []byte(config.JSON)
 	} else {
-		// 默认响应的 code 字段与 HTTP 状态码保持一致（此前硬编码 200, 指定 -code 时 body 与状态码不一致）
+		// 默认响应的 code 字段与 HTTP 状态码保持一致 (此前硬编码 200, 指定 -code 时 body 与状态码不一致)
 		resp := JSONResponse{Code: config.Code, Msg: "hello"}
-		data, _ := json.Marshal(resp)
-		jsonContent = data
+		var err error
+		jsonContent, err = json.Marshal(resp)
+		if err != nil {
+			fmt.Printf("  警告: JSON 序列化失败：%v，使用默认响应\n", err)
+			jsonContent = []byte(`{"code":200,"msg":"hello"}`)
+		}
 	}
 
 	// 打印启动信息
@@ -621,6 +634,9 @@ func runPortMode(posArgs []string, flagPorts string, code int, jsonStr, htmlPath
 	fmt.Printf("  协议: %s\n", getProtocol())
 	fmt.Printf("  响应类型: %s\n", getResponseType())
 	fmt.Println("  ------------------------------------")
+
+	// 可选的独立 pprof 端口，默认关闭，不占用业务服务器路由。
+	startPprofServer()
 
 	// 启动 HTTP 服务器
 	// 优雅退出策略: 任一端口启动失败(如被占用)或用户 Ctrl+C 时,
@@ -734,7 +750,12 @@ func localIPv4s() []localIP {
 			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].IP < out[j].IP })
+	// 按 IP 数值排序(字典序会把 2.x 排在 10.x 后)
+	keys := make(map[localIP]string, len(out))
+	for _, li := range out {
+		keys[li] = string(net.ParseIP(li.IP).To4())
+	}
+	sort.Slice(out, func(i, j int) bool { return keys[out[i]] < keys[out[j]] })
 	return out
 }
 
@@ -878,7 +899,7 @@ func handleRoot(w http.ResponseWriter, r *http.Request) {
 	if len(jsonContent) > 0 {
 		w.Write(jsonContent)
 	} else {
-		w.Write([]byte(`{"code":200,"msg":"hello"}`))
+		w.Write(defaultJSONContent)
 	}
 }
 
@@ -895,51 +916,83 @@ func getStatusCode() int {
 func handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte("OK"))
+	_, _ = w.Write(healthContent)
+}
+
+type serverInfoResponse struct {
+	Status    string `json:"status"`
+	Timestamp string `json:"timestamp"`
+	Ports     []int  `json:"ports"`
+	Code      int    `json:"code"`
 }
 
 // handleInfo 服务信息
 func handleInfo(w http.ResponseWriter, r *http.Request) {
-	info := map[string]interface{}{
-		"status":    "running",
-		"timestamp": time.Now().Format(time.RFC3339),
-		"ports":     config.Ports,
-		"code":      getStatusCode(),
+	info := serverInfoResponse{
+		Status:    "running",
+		Timestamp: time.Now().Format(time.RFC3339),
+		Ports:     config.Ports,
+		Code:      getStatusCode(),
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	json.NewEncoder(w).Encode(info)
+	_ = json.NewEncoder(w).Encode(info)
+}
+
+type echoResponse struct {
+	Method  string            `json:"method"`
+	Path    string            `json:"path"`
+	Query   string            `json:"query"`
+	Proto   string            `json:"proto"`
+	Remote  string            `json:"remote"`
+	Headers map[string]string `json:"headers"`
+	Body    string            `json:"body"`
+	BodyLen int               `json:"body_len"`
+	Time    string            `json:"time"`
 }
 
 // handleEcho 请求回显接口：返回请求的 method/path/query/headers/body
 // 配合 curl 模式使用：port-test -curl http://localhost:8080/echo?a=1 -X POST -d '{"k":1}'
 func handleEcho(w http.ResponseWriter, r *http.Request) {
-	// 读取请求体（限制 1MB，防止超大请求体耗尽内存）
-	limitedBody := io.LimitReader(r.Body, 1*1024*1024)
-	body, _ := io.ReadAll(limitedBody)
-	defer r.Body.Close()
-
-	// 收集请求头
-	headers := make(map[string]string, len(r.Header))
-	for k, v := range r.Header {
-		headers[k] = strings.Join(v, ", ")
+	// MaxBytesReader 会区分“超过 1MB”和真实读取错误，避免静默返回截断的 200。
+	r.Body = http.MaxBytesReader(w, r.Body, maxEchoBodyBytes)
+	body, err := io.ReadAll(r.Body)
+	_ = r.Body.Close()
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "failed to read request body", http.StatusBadRequest)
+		}
+		return
 	}
 
-	echo := map[string]interface{}{
-		"method":   r.Method,
-		"path":     r.URL.Path,
-		"query":    r.URL.RawQuery,
-		"proto":    r.Proto,
-		"remote":   r.RemoteAddr,
-		"headers":  headers,
-		"body":     string(body),
-		"body_len": len(body),
-		"time":     time.Now().Format(time.RFC3339),
+	// 单值 header 直接复用原字符串，只有多值 header 才需要 Join。
+	headers := make(map[string]string, len(r.Header))
+	for k, v := range r.Header {
+		if len(v) == 1 {
+			headers[k] = v[0]
+		} else {
+			headers[k] = strings.Join(v, ", ")
+		}
+	}
+
+	echo := echoResponse{
+		Method:  r.Method,
+		Path:    r.URL.Path,
+		Query:   r.URL.RawQuery,
+		Proto:   r.Proto,
+		Remote:  r.RemoteAddr,
+		Headers: headers,
+		Body:    string(body),
+		BodyLen: len(body),
+		Time:    time.Now().Format(time.RFC3339),
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(getStatusCode())
-	json.NewEncoder(w).Encode(echo)
+	_ = json.NewEncoder(w).Encode(echo)
 }
 
 // getResponseType 获取响应类型描述

@@ -38,7 +38,7 @@ go install github.com/JackCh3n/portTest@latest
 
 **方式三：源码构建**
 
-详见下方「构建」章节。当前版本：`v1.3.0`（运行 `port-test -version` 查看）。
+详见下方「构建」章节。当前版本：`v4.5.7`（运行 `port-test -version` 查看）。
 
 ### Port 模式
 
@@ -97,6 +97,7 @@ port-test -dir D:\share -port 8080
 > 按 `Ctrl+C` 优雅退出：收到中断信号会关闭所有服务器后正常退出（退出码 0）；端口被占用等启动失败则退出码 3。
 
 > `-dir` 挂载的静态目录支持 Range 断点续传（IDM/aria2/wget -c 多线程分块均可），流式传输不占内存，GB 级大文件无传输时限，可当内网临时文件下载站使用。
+> 安全默认：点开头文件/目录（如 `.git`、`.ssh`）在列表中隐藏，直接拼 URL 访问同样返回 403（防误共享敏感文件）。
 > 下载站模式下根路径 `/` 直接就是文件列表（未指定 `-html`/`-json` 时），无需拼接 `/static/` 前缀；`/health`、`/info`、`/echo` 接口不受影响。启动横幅显示本机各网卡的 IPv4 访问地址（含网卡名），多网卡逐一列出，可直接复制给需要下载的机器。
 > ⚠️ 注意共享目录会暴露其中所有文件（包括隐藏文件），不要把包含私钥/敏感信息的目录（如 `/root`、用户主目录）整个共享出去。
 
@@ -200,10 +201,11 @@ port-test -bench https://example.com -n 1000 -c 50 -ka
 port-test -bench https://example.com -n 100 -c 10 -L
 ```
 
-输出：总请求 / 成功 / 失败 / 耗时 / QPS / 平均延迟 / P50 / P90 / P99。
+输出：总请求 / 成功 / 失败 / 网络错误 / 响应体错误 / 非 2xx / 耗时 / QPS / 平均延迟 / P50 / P90 / P99 / 收发字节 / 状态码分布。
 
 > QPS 按完成的请求数（成功 + 失败）÷ 总耗时计算，与主流压测工具口径一致；服务端大量 5xx 时不会低估实际吞吐。
-> 默认短连接（每次请求断开，更贴近真实场景）；加 `-ka` 复用连接性能更高。
+> 延迟统计覆盖完整响应体读取，网络错误和响应体错误也会计入失败与分位数；请求数超过 100 万时自动均匀采样延迟，避免压测客户端自身内存失控。
+> 默认短连接（每次请求断开，更贴近真实场景）；加 `-ka` 复用连接性能更高。内置 BENCH 适合快速验证，严肃容量测试建议使用 Vegeta、wrk2 或 k6 等开环工具。
 
 ### UDP 模式
 
@@ -382,8 +384,23 @@ port-test -traceroute example.com -m 20 -w 2
 | `GET /` | 返回配置的响应内容；`-dir` 下载站模式下为文件列表 |
 | `GET /health` | 健康检查，返回 `OK` |
 | `GET /info` | 服务信息（端口、状态码、时间戳） |
-| `* /echo` | 回显请求详情（method/path/query/headers/body），配合 curl 调试 |
+| `* /echo` | 回显请求详情（method/path/query/headers/body），配合 curl 调试；请求体上限 1MB，超出返回 413 |
 | `GET /static/*` | 静态文件下载（`-dir` 指定目录），支持 Range 断点续传，可分发 GB 级大文件 |
+
+目录列表页带有界 TTL 缓存和 singleflight：同一目录的并发请求只读取、排序、渲染一次，默认缓存 2 秒；新增、删除或修改文件最多在 TTL 后可见。单页超过 4MB 或缓存条目超过 128 个时不再缓存，避免大目录耗尽内存。
+
+## 性能分析
+
+默认不开放调试接口。需要 CPU、堆或 goroutine profile 时，可启动独立 pprof 端口：
+
+```bash
+# 仅监听本机，生产环境不要暴露到公网
+PORT_TEST_PPROF_ADDR=127.0.0.1:6060 port-test -port 8080
+
+go tool pprof http://127.0.0.1:6060/debug/pprof/profile?seconds=30
+go tool pprof http://127.0.0.1:6060/debug/pprof/heap
+go tool pprof http://127.0.0.1:6060/debug/pprof/goroutine
+```
 
 ## 构建
 
@@ -437,6 +454,32 @@ GOOS=darwin GOARCH=arm64 go build -o port-test-mac-arm64 .
 | FreeBSD | x64 / ARM64 | ✅ |
 | OpenBSD | x64 | ✅ |
 
+## 性能与压测记录
+
+2026-12-03 在本机 Windows（AMD Ryzen 7 7840HS，16 逻辑处理器）、108 Debian 12（2 vCPU）和 CentOS 7（4 vCPU）上完成直连压测。所有数据均为当前机器实测，不保证其他环境复现完全相同。
+
+| 场景 | 优化前 | 优化后 | 变化 |
+|------|--------|--------|------|
+| `/health` 三机联合 keep-alive | 约 101.8k QPS | 约 113.2k QPS | +11.1% |
+| `/info` handler | 1.414 µs/次，22 allocs | 0.810 µs/次，11 allocs | CPU -43% |
+| `/echo` GET handler | 2.717 µs/次，42 allocs | 1.165 µs/次，14 allocs | CPU -57% |
+| 1000 条目目录列表 handler | 3.118 ms/次，4066 allocs | 0.052 ms/次，12 allocs | CPU -98.3% |
+| 1000 条目目录 1000 QPS 目标 | 843 QPS，P99 1.195 s | 999.7 QPS，P99 14 ms | 吞吐 +18.6% |
+| 1000 条目目录 2000 QPS 目标 | 未测 | 2004 QPS，P99 13.2 ms | 100% 2xx |
+
+其他结论：
+
+- 64MB 文件下载：108 约 117 MB/s，CentOS7 约 119 MB/s；108 四路并发聚合约 172 MB/s，已接近测试链路带宽上限。
+- 短连接：108 在约 8.4k QPS 附近饱和，本机约 10k QPS 后出现连接拒绝；高并发服务应优先使用 keep-alive，并关注操作系统临时端口与 TCP 连接回收。
+- 三机联合压测的 CPU profile 约 5.6 核，热点主要为 Windows 系统调用和 `net/http` 连接处理（`cgocall`、`stdcall0`、`stdcall2`），不是单个业务 handler。
+- 因此当前不建议全量重构为 Rust：系统调用和网络栈已成为主要成本，Rust/Tokio 无法消除这部分开销。若未来出现独立的 CPU 密集型热点，再考虑将单个组件用 Rust 重写。
+
+handler 微基准可复现：
+
+```bash
+go test -run '^$' -bench . -benchmem
+```
+
 ## 测试
 
 ```bash
@@ -462,15 +505,21 @@ go test -v ./...
 
 ## 版本规则
 
-版本号格式 `主版本.次版本.修订号`（如 `1.1.1`），从 `1.0.0` 起算：
+采用 SemVer（MAJOR.MINOR.PATCH），**版本号只在发布时变更，普通提交不升版本**：
 
-| 变更类型 | 递增幅度 | 示例 |
+| 变更类型 | 递增幅度 | 说明 |
 |---------|---------|------|
-| 重大版本（架构重构/重量级功能改版） | 主版本 +1，如 `1.x.x → 2.0.0` | 新增重量级模式 |
-| 漏洞修复/安全修复之类 | 次版本 +0.1，如 `1.1.x → 1.2.0` | 安全加固 |
-| 常规提交（功能/文档/小改动，1 次提交） | 修订号 +0.0.1，如 `1.1.0 → 1.1.1` | 日常变更 |
+| MAJOR | 主版本 +1 | 不兼容变更：删除/重命名接口或字段、改数据格式或存储布局、改鉴权语义等 |
+| MINOR | 次版本 +1 | 向后兼容的新功能（新增模式、新增参数、新增接口能力） |
+| PATCH | 修订号 +1 | bug 修复、安全补丁、依赖升级 |
+| 不计版本 | — | 纯文档、CI/chore 改动 |
 
-每次变更提交时需同步更新三处：`main.go` 的 `version` 常量、`versioninfo.rc` 的 FILEVERSION/PRODUCTVERSION、README 此处的当前版本号。
+- **基线**：`0.1.0` = `a5d206b`（初始提交，以第一个 git 记录为准）；`1.0.0` = `ae14d41`（模式重命名 shield→port/spear→tcping，对外接口自此稳定）
+- **当前版本**：`4.5.7`
+- **单一来源**：`main.go` 的 `version` 常量；发版时 git tag `vX.Y.Z` 必须与之一致，发布后不可移动
+- 每次版本变更需同步：`main.go` 的 `version`、`versioninfo.rc` 的 FILEVERSION/PRODUCTVERSION、README 此处版本号，并用 windres 重新生成 `.syso`
+- 提交遵循 Conventional Commits（feat/fix/perf/breaking），变更记录见 git 历史
+- 下一个 tag：有 feat 则 `v4.6.0`，仅 fix 则 `v4.5.8`
 
 ## License
 
